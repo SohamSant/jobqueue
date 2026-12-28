@@ -1,0 +1,55 @@
+# Demo setup: the passwords are placeholders and every port binds to localhost.
+x-app: &app
+  build: .
+  image: jobqueue
+  environment:
+    DATABASE_URL: postgresql://jobs:jobs@postgres:5432/jobs
+    REDIS_URL: redis://redis:6379/0
+  depends_on:
+    postgres: { condition: service_healthy }
+    redis: { condition: service_started }
+  restart: unless-stopped
+
+services:
+  api:
+    <<: *app
+    ports: ["127.0.0.1:8000:8000"]
+
+  worker:  # Scale with: docker compose up -d --scale worker=16
+    <<: *app
+    command:
+      [python, -m, jobqueue.worker, --handlers, "examples.handlers:registry", --metrics-port, "9100"]
+    stop_grace_period: 30s
+    deploy: { replicas: 8 }
+
+  postgres:
+    image: postgres:16-alpine
+    command: [postgres, -c, max_connections=200]
+    environment: { POSTGRES_USER: jobs, POSTGRES_PASSWORD: jobs, POSTGRES_DB: jobs }
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    healthcheck:
+      test: [CMD, pg_isready, -U, jobs, -h, 127.0.0.1]
+      interval: 2s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    command: [redis-server, --save, "", --appendonly, "no"]  # Only holds wake-ups.
+
+  prometheus:
+    image: prom/prometheus:v2.53.0
+    volumes: ["./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
+    ports: ["127.0.0.1:9090:9090"]
+
+  grafana:
+    image: grafana/grafana:11.1.0
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    volumes:
+      - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports: ["127.0.0.1:3000:3000"]
+
+volumes:
+  pgdata:

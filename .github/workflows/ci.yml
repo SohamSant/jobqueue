@@ -1,0 +1,38 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env: { POSTGRES_PASSWORD: postgres }
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-retries 30
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.13" }
+      - run: sudo apt-get update && sudo apt-get install -y redis-server
+      - run: pip install -e '.[dev]'
+      - run: ruff check . && ruff format --check .
+      - run: pytest -v
+
+  docker:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose up -d --build
+      - name: A job goes through the whole stack
+        run: |
+          curl -sf --retry 30 --retry-delay 2 --retry-all-errors localhost:8000/healthz
+          id=$(curl -sf localhost:8000/jobs -H 'content-type: application/json' \
+            -d '{"type": "sleep", "payload": {"ms": 10}}' | jq .id)
+          for _ in $(seq 20); do
+            [ "$(curl -sf localhost:8000/jobs/$id | jq -r .status)" = done ] && exit 0
+            sleep 1
+          done
+          docker compose logs api worker; exit 1
+      - run: curl -sf --retry 30 --retry-delay 2 --retry-all-errors localhost:3000/api/dashboards/uid/jobqueue
